@@ -13,6 +13,9 @@
     <div class="msg" id="msg">Paste a video URL below</div>
     <div class="spinner" id="spinner"></div>
     <button class="bigplay" id="bigplay" aria-label="Play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
+    <div class="upnext" id="upnext" role="button" tabindex="0" hidden></div>
+    <div class="skip l" id="skip-l"></div>
+    <div class="skip r" id="skip-r"></div>
     <div class="controls" id="controls">
       <div class="seek" id="seek">
         <div class="track"><div class="buf" id="buf"></div><div class="played" id="played"></div></div>
@@ -33,7 +36,7 @@
     <input id="url" type="url" placeholder="https://your-bucket.s3.amazonaws.com/video.mp4" spellcheck="false" autocomplete="off">
     <button type="submit">Load</button>
     <button type="button" id="jellyfin">Jellyfin</button>
-  </form>
+    </form>
 </main>
 <script type="module" src="src/ui.js"></script>
 </body>

@@ -2,19 +2,10 @@
 // Direct stream (`static=true`) serves the original file with Range support, so the file must be
 // MP4 / H.264 / AAC to play here; items that aren't are flagged.
 
-const KEY = 'jellyfin-session';
+import { jar } from './cookies.js';
 
-// Auth state lives in a cookie (1 year, this site only). Not HttpOnly: JS has to read it.
-const cookie = {
-  get() {
-    const m = document.cookie.match(new RegExp('(?:^|; )' + KEY + '=([^;]*)'));
-    try { return m ? JSON.parse(decodeURIComponent(m[1])) : null; } catch { return null; }
-  },
-  set(v) {
-    document.cookie = `${KEY}=${encodeURIComponent(JSON.stringify(v))}; Path=/; Max-Age=31536000; SameSite=Lax` + (location.protocol === 'https:' ? '; Secure' : '');
-  },
-  clear() { document.cookie = `${KEY}=; Path=/; Max-Age=0; SameSite=Lax`; },
-};
+const cookie = jar('jellyfin-session', 365 * 86400); // auth state
+const navJar = jar('jellyfin-nav', 30 * 86400); // where the modal was last: {seriesId, seriesName, season, itemId}
 const deviceId = (() => {
   let id = localStorage.getItem('jellyfin-device');
   if (!id) localStorage.setItem('jellyfin-device', (id = crypto.randomUUID()));
@@ -107,6 +98,40 @@ function compat(item) {
   return { ok: !problems.length, why: problems.join(', ') };
 }
 
+const imgUrl = (s, it, w) =>
+  it.ImageTags?.Primary ? `${s.server}/Items/${it.Id}/Images/Primary?fillWidth=${w}&quality=90&tag=${it.ImageTags.Primary}&api_key=${s.token}` : null;
+const streamUrl = (s, it, msId) => `${s.server}/Videos/${it.Id}/stream?static=true&MediaSourceId=${msId}&api_key=${s.token}`;
+const seasonKey = (e) => ((e.ParentIndexNumber ?? 0) === 0 ? 1e6 : e.ParentIndexNumber); // specials last
+const epOrder = (a, b) => seasonKey(a) - seasonKey(b) || (a.IndexNumber ?? 0) - (b.IndexNumber ?? 0);
+const epTitle = (series, e) => `${series} – S${e.ParentIndexNumber ?? 0}E${e.IndexNumber ?? '?'} ${e.Name}`;
+const epInfo = (series, e) => ({ itemId: e.Id, seriesId: series.Id ?? series.seriesId, seriesName: series.Name ?? series.seriesName, season: e.ParentIndexNumber ?? 0 });
+
+export const rememberNav = (info) => info?.seriesId && navJar.set({ seriesId: info.seriesId, seriesName: info.seriesName, season: info.season, itemId: info.itemId });
+
+/** The episode after `info.itemId` (next in season, else first of next season), or null. */
+export async function findNext(info) {
+  const s = cookie.get();
+  if (!s || !info?.seriesId) return null;
+  const r = await api(s, `/Shows/${info.seriesId}/Episodes?UserId=${s.userId}&Fields=MediaSources,Overview`);
+  const eps = r.Items.filter((e) => e.MediaSources?.length).sort(epOrder);
+  const i = eps.findIndex((e) => e.Id === info.itemId);
+  if (i < 0 || i === eps.length - 1) return null;
+  const cur = eps[i], e = eps[i + 1];
+  if (seasonKey(cur) < 1e6 && seasonKey(e) === 1e6) return null; // don't roll into Specials
+  return {
+    name: e.Name,
+    label: `Season ${e.ParentIndexNumber ?? 0} · Episode ${e.IndexNumber ?? '?'}`,
+    overview: e.Overview || '',
+    thumb: imgUrl(s, e, 480),
+    title: epTitle(info.seriesName, e),
+    info: epInfo(info, e),
+    async prepare() {
+      const c = await checkPlayable(s, e);
+      return { ok: c.ok, why: c.why, url: streamUrl(s, e, c.msId || e.MediaSources[0].Id) };
+    },
+  };
+}
+
 const el = (tag, props = {}, ...kids) => {
   const e = Object.assign(document.createElement(tag), props);
   e.append(...kids);
@@ -117,8 +142,8 @@ const fmtDur = (ticks) => {
   return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
 };
 
-/** Opens the dialog. `onPick(url, title)` is called when an item is chosen. */
-export function openJellyfin(onPick) {
+/** Opens the dialog. `onPick(url, title, info)` is called when an item is chosen. `root` ignores the remembered location. */
+export function openJellyfin(onPick, { root = false } = {}) {
   const dlg = el('dialog', { className: 'jf' });
   const body = el('div', { className: 'jf-body' });
   const close = el('button', { className: 'jf-x', textContent: '×', type: 'button', ariaLabel: 'Close' });
@@ -132,6 +157,7 @@ export function openJellyfin(onPick) {
 
   let session = null;
   session = cookie.get();
+  if (root) navJar.clear();
   let qcAbort = null;
   const finish = (sess) => {
     session = sess;
@@ -194,7 +220,7 @@ export function openJellyfin(onPick) {
     dlg.classList.add('tall');
     const q = el('input', { className: 'jf-search', type: 'search', placeholder: `Search ${s.server.replace(/^https?:\/\//, '')}…` });
     const out = el('button', { className: 'jf-out', type: 'button', textContent: `${s.name} · Sign out` });
-    out.onclick = () => { cookie.clear(); session = null; login(s.server); };
+    out.onclick = () => { cookie.clear(); navJar.clear(); session = null; login(s.server); };
     const notice = el('p', { className: 'jf-warn' });
     const view = el('div', { className: 'jf-view' });
     body.replaceChildren(notice, view);
@@ -203,19 +229,19 @@ export function openJellyfin(onPick) {
       if (x.auth) { cookie.clear(); return login(s.server, x.message); }
       into.textContent = x instanceof TypeError ? "Couldn't reach the server." : x.message;
     };
-    const imgUrl = (it, w) =>
-      it.ImageTags?.Primary ? `${s.server}/Items/${it.Id}/Images/Primary?fillWidth=${w}&quality=90&tag=${it.ImageTags.Primary}&api_key=${s.token}` : null;
+    const img = (it, w) => imgUrl(s, it, w);
     const badge = (why) => el('span', { className: 'jf-bad', textContent: '!', title: `May not play: ${why}` });
 
     // Picking something to watch: ask the server first, then hand the URL to the player.
-    const watch = async (it, title, row, meta) => {
+    const watch = async (it, title, row, meta, info) => {
       notice.replaceChildren();
       row.disabled = true;
       const prev = meta.textContent;
       meta.textContent = 'Checking…';
       const play = (msId) => {
+        rememberNav(info);
         shut();
-        onPick(`${s.server}/Videos/${it.Id}/stream?static=true&MediaSourceId=${msId}&api_key=${s.token}`, title);
+        onPick(streamUrl(s, it, msId), title, info);
       };
       try {
         const r = await checkPlayable(s, it);
@@ -256,21 +282,21 @@ export function openJellyfin(onPick) {
       grid.replaceChildren(...items.map((it) => {
         const isSeries = it.Type === 'Series';
         const c = isSeries ? { ok: true } : compat(it);
-        const src = imgUrl(it, 300);
+        const src = img(it, 300);
         const art = el('div', { className: 'jf-art' }, src ? el('img', { src, loading: 'lazy', alt: '' }) : el('span', { textContent: it.Name }));
         if (!c.ok) art.append(badge(c.why));
         const meta = el('span', { className: 'jf-m', textContent: isSeries ? (it.ProductionYear || 'Series') : [it.ProductionYear, it.RunTimeTicks && fmtDur(it.RunTimeTicks)].filter(Boolean).join(' · ') });
         const tile = el('button', { type: 'button', className: 'jf-tile' }, art, el('span', { className: 'jf-t', textContent: it.Name }), meta);
-        tile.onclick = isSeries ? () => showSeries(it) : () => watch(it, it.Name, tile, meta);
+        tile.onclick = isSeries ? () => showSeries(it) : () => watch(it, it.Name, tile, meta, { itemId: it.Id });
         return tile;
       }));
     }
 
     // ---- series → season tabs → episode rows ----
-    async function showSeries(series, pick) {
+    async function showSeries(series, startSeason, nowId) {
       notice.replaceChildren();
       const back = el('button', { type: 'button', className: 'jf-out', textContent: '← Back' });
-      back.onclick = () => showGrid(q.value);
+      back.onclick = () => { navJar.clear(); showGrid(q.value); };
       const tabs = el('div', { className: 'jf-tabs', role: 'tablist' });
       const list = el('div', { className: 'jf-eps' }, 'Loading…');
       view.replaceChildren(el('div', { className: 'jf-bar' }, back, el('strong', { className: 'jf-title', textContent: series.Name })), tabs, list);
@@ -284,14 +310,16 @@ export function openJellyfin(onPick) {
           if (!seasons.has(k)) seasons.set(k, { name: k ? `Season ${k}` : 'Specials', eps: [] });
           seasons.get(k).eps.push(e);
         }
-        const keys = [...seasons.keys()].sort((x, y) => x - y);
+        const keys = [...seasons.keys()].sort((x, y) => (x || 1e6) - (y || 1e6));
         const buttons = new Map();
 
         const select = (k) => {
           for (const [key, b] of buttons) { b.classList.toggle('on', key === k); b.setAttribute('aria-selected', key === k); }
           notice.replaceChildren();
           list.scrollTop = 0;
-          list.replaceChildren(...seasons.get(k).eps.map((e) => episodeRow(series, e)));
+          list.replaceChildren(...seasons.get(k).eps.map((e) => episodeRow(series, e, e.Id === nowId)));
+          navJar.set({ seriesId: series.Id, seriesName: series.Name, season: k, itemId: nowId });
+          list.querySelector('.now')?.scrollIntoView({ block: 'center' });
         };
         for (const k of keys) {
           const b = el('button', { type: 'button', className: 'jf-tab', role: 'tab', textContent: seasons.get(k).name });
@@ -299,26 +327,28 @@ export function openJellyfin(onPick) {
           buttons.set(k, b);
           tabs.append(b);
         }
-        select(keys.find((k) => k > 0) ?? keys[0]);
+        select(keys.includes(startSeason) ? startSeason : keys[0]);
       } catch (x) { onError(x, list); }
     }
 
-    function episodeRow(series, e) {
+    function episodeRow(series, e, isNow) {
       const c = compat(e);
-      const title = `${series.Name} – S${e.ParentIndexNumber ?? 0}E${e.IndexNumber ?? '?'} ${e.Name}`;
-      const src = imgUrl(e, 320);
+      const title = epTitle(series.Name, e);
+      const src = img(e, 320);
       const thumb = el('div', { className: 'jf-thumb' }, src ? el('img', { src, loading: 'lazy', alt: '' }) : el('span', { textContent: e.IndexNumber ?? '' }));
       const meta = el('span', { className: 'jf-m', textContent: e.RunTimeTicks ? fmtDur(e.RunTimeTicks) : '' });
       const text = el('div', { className: 'jf-ep-text' },
         el('div', { className: 'jf-ep-head' }, el('span', { className: 'jf-t', textContent: `${e.IndexNumber != null ? e.IndexNumber + '. ' : ''}${e.Name}` }), meta),
         el('p', { className: 'jf-ov', textContent: e.Overview || '' }));
-      const row = el('button', { type: 'button', className: 'jf-ep' }, thumb, text);
+      const row = el('button', { type: 'button', className: 'jf-ep' + (isNow ? ' now' : '') }, thumb, text);
       if (!c.ok) row.append(badge(c.why));
-      row.onclick = () => watch(e, title, row, meta);
+      row.onclick = () => watch(e, title, row, meta, epInfo(series, e));
       return row;
     }
 
-    showGrid();
+    const nav = navJar.get();
+    if (nav?.seriesId) showSeries({ Id: nav.seriesId, Name: nav.seriesName }, nav.season, nav.itemId);
+    else showGrid();
   }
 
   session ? browse(session) : login();

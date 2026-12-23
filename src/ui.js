@@ -1,5 +1,6 @@
 import { Player } from './player.js';
-import { openJellyfin } from './jellyfin.js';
+import { openJellyfin, findNext, rememberNav } from './jellyfin.js';
+import { jar } from './cookies.js';
 
 const $ = (id) => document.getElementById(id);
 const root = $('player'), seek = $('seek'), msg = $('msg');
@@ -27,8 +28,21 @@ function showError(err) {
   msg.textContent = String(err?.message || err);
 }
 
+// ---- resume state (cookie, 7 days): what was playing and where ----
+const playJar = jar('stream-playback', 7 * 86400);
+let current = { url: null, info: null }; // info: Jellyfin item info when it came from the Jellyfin modal
+let canSave = false, lastSave = 0, loadSeq = 0;
+function savePlayback() {
+  if (!canSave || !player.duration) return;
+  playJar.set({ url: current.url, t: Math.round(player.time * 10) / 10, info: current.info });
+}
+
 // ---- loading ----
-async function load(url) {
+async function load(url, { info = null, resumeAt = 0 } = {}) {
+  const id = ++loadSeq;
+  hideCard();
+  current = { url, info };
+  canSave = false;
   history.replaceState(null, '', '?src=' + encodeURIComponent(url));
   $('url').value = url;
   flag('ready', false); flag('loading', true);
@@ -36,22 +50,118 @@ async function load(url) {
   try {
     if (!('VideoDecoder' in window)) throw new Error('This browser has no WebCodecs support.');
     await player.load(url);
-    root.style.aspectRatio = player.width && player.height ? `${player.width} / ${player.height}` : '';
-  } catch (e) { showError(e); }
+    if (id !== loadSeq) return;
+    if (player.width && player.height) root.style.setProperty('--ar', player.width / player.height);
+    if (resumeAt > 0) {
+      if (resumeAt >= player.duration - 1) { player.seek(player.duration); showUpNext(); } // it had finished
+      else player.seek(resumeAt);
+    }
+    canSave = true;
+    savePlayback();
+  } catch (e) { if (id === loadSeq) showError(e); }
 }
+const fromJellyfin = (url, _title, info) => load(url, { info });
 $('load').addEventListener('submit', (e) => { e.preventDefault(); const u = $('url').value.trim(); if (u) load(u); });
-$('jellyfin').onclick = () => openJellyfin((url) => load(url));
-const initial = new URLSearchParams(location.search).get('src');
-if (initial) load(initial);
+$('jellyfin').onclick = () => openJellyfin(fromJellyfin);
+
+
+// ---- end-of-video card: next episode, or a way back into Jellyfin ----
+const card = $('upnext');
+let cardSeq = 0;
+function hideCard() { cardSeq++; card.hidden = true; card.replaceChildren(); card.onclick = card.onkeydown = null; }
+const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+
+// The whole card is the button.
+function armCard(action) {
+  card.onclick = action;
+  card.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); action(); } };
+}
+
+async function showUpNext() {
+  if (!current.info) return;
+  const mine = ++cardSeq;
+  let next = null;
+  try { next = await findNext(current.info); } catch { /* offline or signed out: fall back to the Jellyfin button */ }
+  if (mine !== cardSeq) return;
+  card.replaceChildren();
+  next ? nextCard(next) : doneCard();
+  card.hidden = false;
+  card.focus({ preventScroll: true });
+}
+
+function doneCard() {
+  card.append(
+    h('div', { className: 'un-thumb plain' }, h('span', { className: 'un-play', textContent: '☰' })),
+    h('div', { className: 'un-text' }, h('small', { textContent: 'Finished' }), h('strong', { textContent: 'Open Jellyfin to pick something else' })));
+  armCard(() => openJellyfin(fromJellyfin, { root: true }));
+}
+
+function nextCard(next) {
+  const note = h('p', { className: 'un-note' });
+  const label = h('small', { textContent: 'Up next · ' + next.label });
+  card.append(
+    h('div', { className: 'un-thumb' }, next.thumb ? h('img', { src: next.thumb, alt: '' }) : '', h('span', { className: 'un-play', textContent: '▶' })),
+    h('div', { className: 'un-text' }, label, h('strong', { textContent: next.name }), note));
+  const go = (url) => { rememberNav(next.info); load(url, { info: next.info }).then(() => player.play()); };
+  let blocked = null, busy = false;
+  armCard(async () => {
+    if (blocked) return go(blocked);
+    if (busy) return;
+    busy = true; note.textContent = 'Checking…';
+    try {
+      const r = await next.prepare();
+      if (r.ok) return go(r.url);
+      blocked = r.url;
+      note.textContent = `Can't play directly (${r.why}). Click again to try anyway.`;
+    } catch (e) { note.textContent = String(e.message || e); }
+    busy = false;
+  });
+}
+
+player.addEventListener('ended', () => { savePlayback(); showUpNext(); });
+player.addEventListener('play', hideCard);
+player.addEventListener('seeking', () => { hideCard(); savePlayback(); });
+player.addEventListener('pause', savePlayback);
+addEventListener('pagehide', savePlayback);
+document.addEventListener('visibilitychange', () => document.hidden && savePlayback());
 
 // ---- transport ----
 const toggle = () => player.toggle();
 $('playbtn').onclick = toggle;
 $('bigplay').onclick = toggle;
-$('screen').onclick = toggle;
-$('screen').ondblclick = () => fullscreen();
 const fullscreen = () => (document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen());
 $('fsbtn').onclick = fullscreen;
+
+// ---- tap: single = play/pause, double = ±15s on the left/right half, keep tapping to keep skipping ----
+const SKIP = 15;
+const fb = { '-1': $('skip-l'), 1: $('skip-r') };
+let tapTimer, lastTapAt = 0, lastSide = 0, chain = false, chainTimer, chainTotal = 0;
+function skip(side) {
+  if (!player.duration) return;
+  chainTotal = Math.sign(chainTotal) === side ? chainTotal + side * SKIP : side * SKIP; // signed running total
+  player.seek(player.time + side * SKIP);
+  const e = fb[side];
+  e.textContent = `${side < 0 ? '−' : '+'}${Math.abs(chainTotal)} s`;
+  fb[-side].classList.remove('on');
+  e.classList.remove('on'); void e.offsetWidth; e.classList.add('on');
+  clearTimeout(chainTimer);
+  chainTimer = setTimeout(() => { chain = false; chainTotal = 0; }, 700);
+}
+$('screen').addEventListener('click', (e) => {
+  if (!player.duration) return;
+  const r = e.currentTarget.getBoundingClientRect();
+  const side = e.clientX < r.left + r.width / 2 ? -1 : 1;
+  const now = performance.now();
+  if (chain) return skip(side);
+  if (now - lastTapAt < 300 && side === lastSide) {
+    clearTimeout(tapTimer);
+    lastTapAt = 0; chain = true; chainTotal = 0;
+    return skip(side);
+  }
+  lastTapAt = now; lastSide = side;
+  clearTimeout(tapTimer);
+  tapTimer = setTimeout(toggle, 300);
+});
 
 // ---- volume ----
 const saved = parseFloat(localStorage.getItem('vol'));
@@ -92,6 +202,7 @@ function paint() {
   $('played').style.width = (t / d) * 100 + '%';
   $('thumb').style.left = (t / d) * 100 + '%';
   $('buf').style.width = (player.bufferedEnd / d) * 100 + '%';
+  if (performance.now() - lastSave > 2000) { lastSave = performance.now(); savePlayback(); }
   $('time').textContent = `${fmt(t)} / ${fmt(d)}`;
 }
 requestAnimationFrame(paint);
@@ -126,3 +237,9 @@ document.addEventListener('keydown', (e) => {
   if (handled) { e.preventDefault(); wake(); flag('show', true); clearTimeout(showT); showT = setTimeout(() => flag('show', false), 1500); }
 });
 let showT;
+
+// ---- start: ?src= wins, otherwise resume the last video (cookie) ----
+const srcParam = new URLSearchParams(location.search).get('src');
+const saved0 = playJar.get();
+if (srcParam) load(srcParam, srcParam === saved0?.url ? { info: saved0.info, resumeAt: saved0.t } : {});
+else if (saved0?.url) load(saved0.url, { info: saved0.info, resumeAt: saved0.t });
