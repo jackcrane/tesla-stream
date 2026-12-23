@@ -1,6 +1,7 @@
 import { Player } from './player.js';
 import { openJellyfin, findNext, rememberNav } from './jellyfin.js';
 import { jar } from './cookies.js';
+import { initStats } from './stats-ui.js';
 
 const $ = (id) => document.getElementById(id);
 const root = $('player'), seek = $('seek'), msg = $('msg');
@@ -124,6 +125,9 @@ player.addEventListener('pause', savePlayback);
 addEventListener('pagehide', () => { savePlayback(); player.release(); }); // also stops a Jellyfin transcode
 document.addEventListener('visibilitychange', () => document.hidden && savePlayback());
 
+// ---- stats for nerds ----
+const stats = initStats({ player, button: $('statsbtn'), panel: $('stats'), text: $('stats-text'), copy: $('stats-copy'), close: $('stats-close'), getUrl: () => current.url });
+
 // ---- transport ----
 const toggle = () => player.toggle();
 $('playbtn').onclick = toggle;
@@ -234,6 +238,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'ArrowDown') { player.volume -= 0.05; saveVol(); }
   else if (k === 'm') { player.muted = !player.muted; saveVol(); }
   else if (k === 'f') fullscreen();
+  else if (k === 'i') stats.toggle();
   else if (k === 'Home') player.seek(0);
   else if (k === 'End') player.seek(player.duration);
   else if (/^[0-9]$/.test(k)) player.seek((+k / 10) * player.duration);

@@ -7,10 +7,17 @@ import { HlsMedia } from './media-hls.js';
 
 const DEFAULTS = {
   maxFrames: 5, // decoded frames held ahead of the clock (each is a GPU/RAM surface)
+  reorder: 3, // extra chunks allowed inside the decoder (B-frame reordering needs a few inputs before it can output)
   audioAhead: 2.5, // seconds of decoded audio kept ahead
   audioBatch: 0.25, // seconds per AudioBuffer (fewer nodes = less GC / scheduling work)
   idleMs: 100, // loop period when nothing is playing
 };
+
+// Tiny running-stat accumulator (count / sum / max) used by the stats panel; costs a few adds per frame.
+const acc = () => ({ n: 0, sum: 0, max: 0 });
+const add = (a, v) => { a.n++; a.sum += v; if (v > a.max) a.max = v; };
+const avg = (a) => (a.n ? a.sum / a.n : 0);
+const r1 = (v) => Math.round(v * 10) / 10;
 
 export class Player extends EventTarget {
   constructor(canvas, opts = {}) {
@@ -43,10 +50,28 @@ export class Player extends EventTarget {
     this._muted = false;
     this._lastPrefetch = 0;
 
+    // --- stats (always-on counters are cheap; the panel only reads them) ---
+    this.m = { decoded: 0, drawn: 0, dropped: 0, stalls: 0, stallMs: 0, stallSince: 0, lastStall: '', startMs: 0, seekMs: 0, longTasks: 0, longTaskMs: 0, errors: [] };
+    this._w = this._newWindow();
+    this._ring = []; // one sample per second, last 2 minutes
+    this._decT = new Map(); // chunk timestamp -> decode() call time, for decode latency
+    this._lastLoop = 0;
+    try {
+      new PerformanceObserver((l) => { for (const e of l.getEntries()) { this.m.longTasks++; this.m.longTaskMs += e.duration; this._w.longTasks++; } }).observe({ type: 'longtask' });
+    } catch { /* not supported */ }
+
     this._ro = new ResizeObserver(() => this._resize());
     this._ro.observe(canvas);
     this._resize();
-    this._loop = () => { this._tick(); this._schedule(); };
+    this._loop = () => {
+      const t0 = performance.now();
+      if (this._lastLoop && this._running) add(this._w.gap, t0 - this._lastLoop);
+      this._lastLoop = t0;
+      this._tick();
+      add(this._w.tick, performance.now() - t0);
+      this._w.ticks++;
+      this._schedule();
+    };
     this._schedule();
   }
 
@@ -111,6 +136,7 @@ export class Player extends EventTarget {
     this.wantPlay = true;
     this.ended = false;
     this.waiting = true;
+    this.m.playT0 = performance.now();
     this._restartAudio(this._anchorMedia);
     this._schedule();
     this.dispatchEvent(new Event('play'));
@@ -134,6 +160,7 @@ export class Player extends EventTarget {
     this._stopClock();
     this._anchorMedia = t;
     this.ended = false;
+    this.m.seekT0 = performance.now();
     this._restartVideo(t);
     if (this.wantPlay) { this.waiting = true; this._restartAudio(t); }
     this._schedule();
@@ -184,6 +211,8 @@ export class Player extends EventTarget {
 
   _fail(e) {
     console.error(e);
+    this.m.errors.push({ at: Math.round(this.time), msg: String(e?.message || e).slice(0, 160) });
+    if (this.m.errors.length > 10) this.m.errors.shift();
     this.dispatchEvent(new CustomEvent('error', { detail: e }));
   }
 
@@ -206,6 +235,10 @@ export class Player extends EventTarget {
 
   // --- clock ---
   _startClock() {
+    const t = performance.now();
+    if (this.m.stallSince) { this.m.stallMs += t - this.m.stallSince; this.m.stallSince = 0; }
+    else if (this.m.playT0) this.m.startMs = t - this.m.playT0;
+    this.m.playT0 = 0;
     this._anchorCtx = this.ctx.currentTime + 0.08;
     this._running = true;
     this.waiting = false;
@@ -247,6 +280,8 @@ export class Player extends EventTarget {
     this._closeVideo();
     this._clearFrames();
     this._vDone = false;
+    this._vIn = 0; this._vOut = 0; // chunks submitted / frames returned since this decoder started
+    this._decT.clear();
     const dec = new VideoDecoder({
       output: (f) => this._onFrame(f, gen),
       error: (e) => gen === this._vgen && this._fail(e),
@@ -261,8 +296,15 @@ export class Player extends EventTarget {
     if (gen !== this._vgen) return frame.close();
     const q = this._vq;
     const now = this.time;
+    this.m.decoded++; this._w.decoded++; this._vOut++;
+    const t0 = this._decT.get(frame.timestamp);
+    if (t0 !== undefined) { add(this._w.dec, performance.now() - t0); this._decT.delete(frame.timestamp); }
     // Only the newest already-due frame matters; drop the older one straight away.
-    if (q.length && this._vpts(q[q.length - 1]) <= now && this._vpts(frame) <= now) q.pop().close();
+    if (q.length && this._vpts(q[q.length - 1]) <= now && this._vpts(frame) <= now) {
+      const old = q.pop();
+      if (old !== this._shown && this._running) { this.m.dropped++; this._w.dropped++; }
+      old.close();
+    }
     q.push(frame);
   }
 
@@ -271,13 +313,16 @@ export class Player extends EventTarget {
       const cur = await this.media.cursor('video', t);
       let needKey = true;
       for (;;) {
-        while (gen === this._vgen && (this._vq.length >= this.o.maxFrames || dec.decodeQueueSize > 4)) await this._park('_vWake');
+        while (gen === this._vgen && (this._vq.length >= this.o.maxFrames || this._vq.length + (this._vIn - this._vOut) >= this.o.maxFrames + this.o.reorder || dec.decodeQueueSize > 4)) await this._park('_vWake');
         if (gen !== this._vgen) return;
         const s = await cur.next();
         if (gen !== this._vgen) return;
         if (!s) break;
         if (needKey && !s.key) continue; // decoder must start on a keyframe
         needKey = false;
+        if (this._decT.size > 64) this._decT.delete(this._decT.keys().next().value);
+        this._decT.set(s.ts, performance.now());
+        this._vIn++;
         dec.decode(new EncodedVideoChunk({ type: s.key ? 'key' : 'delta', timestamp: s.ts, duration: s.dur, data: s.data }));
       }
       await dec.flush();
@@ -401,11 +446,23 @@ export class Player extends EventTarget {
 
     // video: drop superseded frames, show the newest due frame (draws only when the frame changes)
     let popped = false;
-    while (q.length >= 2 && this._vpts(q[1]) <= now) { q.shift().close(); popped = true; }
+    while (q.length >= 2 && this._vpts(q[1]) <= now) {
+      const old = q.shift();
+      if (old !== this._shown && this._running) { this.m.dropped++; this._w.dropped++; } // skipped without ever being shown
+      old.close(); popped = true;
+    }
     if (popped) this._vWake?.();
     const f = q[0];
     if (f && f !== this._shown && (this._vpts(f) <= now + 0.004 || !this._running)) {
-      if (!document.hidden) this._draw(f);
+      if (!document.hidden) {
+        const d0 = performance.now();
+        this._draw(f);
+        const d1 = performance.now();
+        add(this._w.draw, d1 - d0);
+        if (this._running) add(this._w.late, (now - this._vpts(f)) * 1000);
+        this.m.drawn++; this._w.drawn++;
+        if (this.m.seekT0) { this.m.seekMs = d1 - this.m.seekT0; this.m.seekT0 = 0; }
+      }
       this._shown = f;
     }
 
@@ -415,6 +472,7 @@ export class Player extends EventTarget {
       const videoStarved = this.v && !this._vDone && (q.length === 0 || (q.length === 1 && now - this._vpts(q[0]) > 0.3));
       const audioStarved = this.a && !this._aDone && this._aNext && this._aNext < this.ctx.currentTime - 0.05;
       if (videoStarved || audioStarved) {
+        this.m.stalls++; this.m.stallSince = performance.now(); this.m.lastStall = videoStarved ? 'video' : 'audio';
         this._stopClock();
         this.waiting = true;
         this._restartAudio(this._anchorMedia);
@@ -428,6 +486,50 @@ export class Player extends EventTarget {
 
     const t = performance.now();
     if (t - this._lastPrefetch > 500) { this._lastPrefetch = t; this.media.prefetch(now); }
+    if (t - this._w.t0 >= 1000) this._pushSample(t);
+  }
+
+  // ---------- stats ----------
+  _newWindow() {
+    return { t0: performance.now(), drawn: 0, decoded: 0, dropped: 0, ticks: 0, longTasks: 0, draw: acc(), tick: acc(), dec: acc(), late: acc(), gap: acc() };
+  }
+
+  _pushSample(t) {
+    const w = this._w, secs = (t - w.t0) / 1000;
+    this._ring.push({
+      at: Math.round(this.time), playing: this._running, fps: r1(w.drawn / secs), decFps: r1(w.decoded / secs), dropped: w.dropped,
+      tickAvg: r1(avg(w.tick)), tickMax: r1(w.tick.max), drawAvg: r1(avg(w.draw)), drawMax: r1(w.draw.max),
+      decAvg: r1(avg(w.dec)), decMax: r1(w.dec.max), lateAvg: r1(avg(w.late)), lateMax: r1(w.late.max), gapMax: r1(w.gap.max),
+      vq: this._vq.length, vdq: this._vdec?.decodeQueueSize ?? 0, aAhead: r1(this._aqDur + (this._running ? Math.max(0, this._aNext - this.ctx.currentTime) : 0)),
+      longTasks: w.longTasks, ticks: w.ticks,
+    });
+    if (this._ring.length > 120) this._ring.shift();
+    this._w = this._newWindow();
+  }
+
+  /** Snapshot for the stats panel / copyable report. */
+  stats() {
+    const m = this.m, last = this._ring[this._ring.length - 1] || null;
+    const mem = performance.memory;
+    return {
+      state: {
+        time: r1(this.time), duration: r1(this.duration), buffered: r1(this.bufferedEnd - this.time), playing: this._running, waiting: this.waiting, ended: this.ended,
+        hidden: document.hidden, audioCtx: this.ctx?.state, baseLatencyMs: this.ctx ? r1(this.ctx.baseLatency * 1000) : 0, outputLatencyMs: this.ctx ? r1((this.ctx.outputLatency || 0) * 1000) : 0,
+      },
+      video: this.v ? { codec: this.v.codec, width: this.v.width, height: this.v.height, hwPreference: this._vconf?.hardwareAcceleration || 'no-preference' } : null,
+      audio: this.a ? { codec: this.a.codec, sampleRate: this.a.sampleRate, channels: this.a.numberOfChannels } : null,
+      canvas: { width: this.canvas.width, height: this.canvas.height, cssWidth: this.canvas.clientWidth, cssHeight: this.canvas.clientHeight, dpr: window.devicePixelRatio },
+      queues: { frames: this._vq.length, maxFrames: this.o.maxFrames, inDecoder: Math.max(0, (this._vIn || 0) - (this._vOut || 0)), videoDecodeQueue: this._vdec?.decodeQueueSize ?? 0, audioDecodeQueue: this._adec?.decodeQueueSize ?? 0, audioBuffersSec: r1(this._aqDur), audioNodes: this._nodes.size },
+      live: last,
+      totals: {
+        decoded: m.decoded, drawn: m.drawn, dropped: m.dropped, stalls: m.stalls, stallSec: r1(m.stallMs / 1000), lastStall: m.lastStall,
+        playStartMs: Math.round(m.startMs), lastSeekMs: Math.round(m.seekMs), longTasks: m.longTasks, longTaskSec: r1(m.longTaskMs / 1000),
+      },
+      media: this.media?.stats?.() ?? null,
+      heapMiB: mem ? r1(mem.usedJSHeapSize / 1048576) : null,
+      errors: m.errors,
+      history: this._ring.slice(-60),
+    };
   }
 
   _finish() {

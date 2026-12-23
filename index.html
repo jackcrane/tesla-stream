@@ -14,6 +14,10 @@
     <div class="spinner" id="spinner"></div>
     <button class="bigplay" id="bigplay" aria-label="Play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
     <div class="upnext" id="upnext" role="button" tabindex="0" hidden></div>
+    <div class="stats" id="stats" hidden>
+      <pre id="stats-text"></pre>
+      <div class="stats-actions"><button type="button" id="stats-copy">Copy report</button><button type="button" id="stats-close">Close</button></div>
+    </div>
     <div class="skip l" id="skip-l"></div>
     <div class="skip r" id="skip-r"></div>
     <div class="controls" id="controls">
@@ -28,6 +32,7 @@
         <input type="range" id="vol" min="0" max="1" step="0.01" value="1" aria-label="Volume">
         <span class="time" id="time">0:00 / 0:00</span>
         <span class="grow"></span>
+        <button id="statsbtn" aria-label="Stats for nerds" aria-pressed="false" title="Stats for nerds (i)"><svg viewBox="0 0 24 24"><path d="M5 9.2h3V19H5zM10.6 5h2.8v14h-2.8zm5.6 8H19v6h-2.8z"/></svg></button>
         <button id="fsbtn" aria-label="Fullscreen"><svg viewBox="0 0 24 24"><path d="M5 5h5v2H7v3H5zm9 0h5v5h-2V7h-3zM5 14h2v3h3v2H5zm12 0h2v5h-5v-2h3z"/></svg></button>
       </div>
     </div>

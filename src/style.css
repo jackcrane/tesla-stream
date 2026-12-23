@@ -143,3 +143,12 @@ main:has(.player:not(.paused)) .load:hover, main:has(.player:not(.paused)) .load
 .jf-tc { display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: 50%; background: #3a3a44; color: #ddd; font: 700 12px/1 system-ui; }
 .jf-art .jf-tc { position: absolute; right: 6px; top: 6px; }
 .jf-item .jf-tc, .jf-ep .jf-tc { align-self: flex-start; margin-top: 2px; }
+
+/* stats for nerds */
+.stats { position: absolute; left: 12px; top: 12px; z-index: 4; max-width: calc(100% - 24px); padding: 10px 12px; border-radius: 8px; background: #000c; font: 11px/1.5 ui-monospace, Menlo, monospace; color: #cfe; }
+.stats[hidden] { display: none; }
+.stats pre { margin: 0 0 8px; white-space: pre-wrap; word-break: break-word; pointer-events: none; user-select: text; }
+.stats-actions { display: flex; gap: 6px; }
+.stats-actions button { padding: 4px 10px; border: 0; border-radius: 5px; background: #fff2; color: #fff; font: inherit; cursor: pointer; }
+.stats-actions button:hover { background: #fff4; }
+#statsbtn[aria-pressed="true"] { color: #7fd1ff; }

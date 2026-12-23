@@ -10,6 +10,8 @@ export class RangeSource {
     this.cache = new Map(); // blockIndex -> Uint8Array (Map order = LRU order)
     this.inflight = new Map(); // blockIndex -> Promise<Uint8Array>
     this.size = 0;
+    this.bytes = 0; // total downloaded (for the stats panel)
+    this.requests = 0;
   }
 
   async init() {
@@ -24,6 +26,7 @@ export class RangeSource {
       if (!this.size) throw new Error('Could not determine file size (no readable Content-Range or Content-Length).');
     }
     const buf = new Uint8Array(await res.arrayBuffer());
+    this.bytes += buf.length; this.requests++;
     this._store(0, buf);
   }
 
@@ -56,6 +59,7 @@ export class RangeSource {
     const p = (async () => {
       const res = await this._request(start, end);
       const buf = new Uint8Array(await res.arrayBuffer());
+      this.bytes += buf.length; this.requests++;
       const blocks = [];
       for (let i = a; i <= b; i++) {
         const blk = buf.subarray((i - a) * this.bs, (i - a + 1) * this.bs);

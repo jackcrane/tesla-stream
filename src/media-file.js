@@ -60,5 +60,10 @@ export class FileMedia {
     this.src.prefetch(tr.offset[i], tr.offset[j] + tr.size[j]);
   }
 
+  stats() {
+    const s = this.src;
+    return { kind: 'file', fileMiB: Math.round(s.size / 1048576), cachedMiB: Math.round((s.cache.size * s.bs) / 1048576), inflight: s.inflight.size, fetchedMiB: Math.round((s.bytes / 1048576) * 10) / 10, requests: s.requests };
+  }
+
   close() {}
 }

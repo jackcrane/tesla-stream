@@ -68,6 +68,7 @@ export class HlsMedia {
     this.cache = new Map();
     this.inflight = new Map(); // index -> {promise, abort}
     this.closed = false;
+    this.net = { bytes: 0, n: 0, fetchSum: 0, fetchMax: 0, fetchLast: 0, parseSum: 0, parseMax: 0 }; // for the stats panel
   }
 
   _segIndexAt(t) {
@@ -81,8 +82,13 @@ export class HlsMedia {
     if (flying) return flying.promise;
     const abort = new AbortController();
     const promise = (async () => {
+      const t0 = performance.now();
       const bytes = await getBytes(this.segs[i].url, abort.signal);
+      const t1 = performance.now();
       const seg = { i, bytes, tracks: parseFragment(bytes, this.tracks) };
+      const t2 = performance.now(), n = this.net;
+      n.bytes += bytes.length; n.n++; n.fetchSum += t1 - t0; n.fetchLast = t1 - t0; n.fetchMax = Math.max(n.fetchMax, t1 - t0);
+      n.parseSum += t2 - t1; n.parseMax = Math.max(n.parseMax, t2 - t1);
       if (this.offsetUs === null) this._learnOffset(seg);
       this.cache.set(i, seg);
       while (this.cache.size > MAX_CACHED) this.cache.delete(this.cache.keys().next().value);
@@ -159,6 +165,16 @@ export class HlsMedia {
     for (let j = i; j <= Math.min(i + 2, this.segs.length - 1); j++) {
       if (!this.cache.has(j)) { this._segment(j).catch(() => {}); return; }
     }
+  }
+
+  stats() {
+    const n = this.net, r = (v) => Math.round(v * 10) / 10;
+    return {
+      kind: 'hls', segments: this.segs.length, segmentSec: r(this.duration / this.segs.length), cached: this.cache.size, inflight: this.inflight.size,
+      fetchedMiB: r(n.bytes / 1048576), avgMbps: n.n ? r((n.bytes * 8) / 1e6 / (this.duration / this.segs.length) / n.n) : 0,
+      segFetchMs: { avg: n.n ? Math.round(n.fetchSum / n.n) : 0, max: Math.round(n.fetchMax), last: Math.round(n.fetchLast) },
+      segParseMs: { avg: n.n ? r(n.parseSum / n.n) : 0, max: r(n.parseMax) }, ptsOffsetMs: r((this.offsetUs || 0) / 1000),
+    };
   }
 
   close() {

@@ -24,7 +24,7 @@ The bucket (or CloudFront) must allow the page's origin to send `Range` and read
 
 Open `index.html?src=<url>` or paste a URL in the box. Serve the folder over http(s); `node serve.mjs` is a local server with Range support.
 
-Keys: space/k play, ←/→ ±5s, j/l ±10s, ↑/↓ volume, m mute, f fullscreen, 0–9 jump.
+Keys: space/k play, ←/→ ±5s, j/l ±10s, ↑/↓ volume, m mute, f fullscreen, i stats, 0–9 jump.
 
 ## Jellyfin and transcoding
 
@@ -38,5 +38,9 @@ Any HLS URL with fMP4 segments (`#EXT-X-MAP`) can also be pasted into the URL bo
 - No polling: decode back-pressure is event driven, the render loop idles at 10 Hz when nothing is playing, and the progress bar repaints 4 times a second.
 - HLS keeps at most 4 segments in memory, fetches them strictly in order, aborts requests made stale by a seek, and doesn't seek the server while you drag the scrubber.
 - Audio is merged into ~250 ms buffers instead of one node per AAC packet.
+
+## Stats for nerds
+
+The chart icon in the control bar (or `i`) opens a live panel: shown/decoded fps, dropped frames, decode latency, frame lateness, draw/tick time, queue depths, audio lead, network (segments, Mbps, fetch times), stalls, long tasks, heap, and recent errors. **Copy report** puts a JSON report on the clipboard, with a per-second history of the last minute, and with the URL's query string removed so API keys aren't included. Counters are always on but tiny; the panel itself renders once a second and only while open.
 
 Limits: Chromium-class browsers (WebCodecs), no rotation metadata, no subtitles, plain-file playback needs non-fragmented MP4.
