@@ -50,3 +50,66 @@ canvas { width: 100%; height: 100%; display: block; }
 .load input { flex: 1; padding: 10px 12px; border-radius: 8px; border: 1px solid #333; background: #151518; color: inherit; font: inherit; }
 .load button { padding: 0 18px; border-radius: 8px; border: 0; background: #2a2a30; color: inherit; font: inherit; cursor: pointer; }
 .load button:hover { background: #38383f; }
+
+/* Jellyfin dialog */
+.jf { width: min(920px, 100vw - 32px); max-height: 80vh; padding: 20px; overflow: hidden; border: 1px solid #333; border-radius: 12px; background: #151518; color: inherit; }
+.jf[open] { display: flex; flex-direction: column; }
+.jf.tall { height: min(80vh, 760px); }
+.jf-body, .jf-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.jf-body { overflow: auto; }
+.jf-view > .jf-grid, .jf-view > .jf-eps { flex: 1; min-height: 0; }
+.jf::backdrop { background: #000a; }
+.jf h2 { margin: 0 0 14px; font-size: 16px; }
+.jf-x { position: absolute; right: 12px; top: 10px; border: 0; background: none; color: #999; font-size: 24px; cursor: pointer; }
+.jf-login { display: grid; gap: 10px; }
+.jf input { padding: 10px 12px; border-radius: 8px; border: 1px solid #333; background: #0b0b0d; color: inherit; font: inherit; width: 100%; }
+.jf-login button { padding: 10px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; font: inherit; cursor: pointer; }
+.jf-login button:disabled { opacity: .5; }
+.jf-err { margin: 0; color: #ff8a8a; min-height: 1em; }
+.jf-bar { display: flex; gap: 8px; margin-bottom: 10px; }
+.jf-out { flex: none; border: 0; background: none; color: #999; font: inherit; cursor: pointer; }
+.jf-list { max-height: calc(80vh - 150px); overflow: auto; display: grid; gap: 2px; }
+.jf-item { display: flex; justify-content: space-between; gap: 12px; padding: 9px 10px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.jf-item:hover { background: #26262c; }
+.jf-item.bad .jf-t { color: #888; }
+.jf-m { color: #888; white-space: nowrap; font-size: 12px; align-self: center; }
+.jf-or { text-align: center; color: #777; font-size: 12px; }
+.jf-login .jf-qc { background: #2a2a30; }
+.jf-qcview { display: grid; gap: 12px; justify-items: center; text-align: center; }
+.jf-code { font: 600 44px/1 ui-monospace, monospace; letter-spacing: .15em; padding: 14px 22px; background: #0b0b0d; border-radius: 10px; }
+.jf-warn:empty { display: none; }
+.jf-warn { margin: 0 0 10px; padding: 8px 10px; border-radius: 6px; background: #3a2a14; color: #ffcf8a; font-size: 13px; }
+.jf-warn button { margin-left: 6px; border: 0; border-radius: 4px; padding: 2px 8px; background: #5a4220; color: inherit; font: inherit; cursor: pointer; }
+.jf-item:disabled { opacity: .6; cursor: wait; }
+
+/* tiles + episodes */
+.jf-grid { overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 14px; align-content: start; }
+.jf-tile { display: grid; gap: 2px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; align-content: start; }
+.jf-art { position: relative; aspect-ratio: 2 / 3; border-radius: 8px; overflow: hidden; background: #26262c; display: grid; place-items: center; text-align: center; padding: 8px; color: #888; transition: transform .12s; }
+.jf-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.jf-tile:hover .jf-art { transform: scale(1.03); }
+.jf-tile:disabled { opacity: .6; cursor: wait; }
+.jf-tile .jf-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 4px; }
+.jf-bad { display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: 50%; background: #e5484d; color: #fff; font: 700 12px/1 system-ui; }
+.jf-art .jf-bad { position: absolute; right: 6px; top: 6px; }
+.jf-item .jf-bad { align-self: center; }
+.jf-title { align-self: center; }
+.jf-eps { overflow: auto; display: grid; gap: 2px; align-content: start; }
+.jf-eps h3 { margin: 12px 10px 4px; font-size: 13px; color: #999; }
+.jf-n { flex: none; width: 26px; color: #777; text-align: right; align-self: center; }
+.jf-eps .jf-item .jf-t { flex: 1; align-self: center; }
+
+/* season tabs + episode rows */
+.jf-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; border-bottom: 1px solid #2a2a30; }
+.jf-tab { padding: 8px 14px; border: 0; border-bottom: 2px solid transparent; background: none; color: #999; font: inherit; cursor: pointer; margin-bottom: -1px; }
+.jf-tab:hover { color: #ddd; }
+.jf-tab.on { color: #fff; border-bottom-color: var(--accent); }
+.jf-ep { display: flex; gap: 14px; align-items: flex-start; padding: 8px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.jf-ep:hover { background: #26262c; }
+.jf-ep:disabled { opacity: .6; cursor: wait; }
+.jf-thumb { position: relative; flex: none; width: 160px; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; background: #26262c; display: grid; place-items: center; color: #666; font-size: 22px; }
+.jf-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.jf-ep-text { flex: 1; min-width: 0; }
+.jf-ep-head { display: flex; justify-content: space-between; gap: 12px; }
+.jf-ov { margin: 4px 0 0; color: #999; font-size: 12px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.jf-ep .jf-bad { margin-top: 2px; }

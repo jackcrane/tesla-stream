@@ -1,4 +1,5 @@
 import { Player } from './player.js';
+import { openJellyfin } from './jellyfin.js';
 
 const $ = (id) => document.getElementById(id);
 const root = $('player'), seek = $('seek'), msg = $('msg');
@@ -39,6 +40,7 @@ async function load(url) {
   } catch (e) { showError(e); }
 }
 $('load').addEventListener('submit', (e) => { e.preventDefault(); const u = $('url').value.trim(); if (u) load(u); });
+$('jellyfin').onclick = () => openJellyfin((url) => load(url));
 const initial = new URLSearchParams(location.search).get('src');
 if (initial) load(initial);
 
