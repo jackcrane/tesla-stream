@@ -58,30 +58,48 @@ async function quickConnect(server) {
   return { code: Code, wait };
 }
 
-// Ask the server whether it would play this item as-is for a client that only does MP4 / H.264 / AAC.
+// Tell the server what this client can handle. Direct play must be MP4/H.264/AAC within LIMITS; anything else
+// (or anything bigger) is transcoded by the server to H.264/AAC in HLS with fragmented-MP4 segments.
+// LIMITS are sized for weak playback hardware: raise them if your device is stronger.
+const LIMITS = { width: 1920, height: 1080, bitrate: 8_000_000 };
+const cond = (Property, Value) => ({ Condition: 'LessThanEqual', Property, Value: String(Value), IsRequired: true });
 const DEVICE_PROFILE = {
   Name: 'Stream',
-  MaxStreamingBitrate: 1e9,
+  MaxStreamingBitrate: LIMITS.bitrate,
   DirectPlayProfiles: [{ Type: 'Video', Container: 'mp4,m4v,mov', VideoCodec: 'h264', AudioCodec: 'aac' }],
-  // Without a transcoding profile the server can't say *why* direct play was refused.
-  TranscodingProfiles: [{ Type: 'Video', Container: 'ts', Protocol: 'hls', Context: 'Streaming', VideoCodec: 'h264', AudioCodec: 'aac' }],
-  CodecProfiles: [],
+  TranscodingProfiles: [{
+    Type: 'Video', Container: 'mp4', Protocol: 'hls', Context: 'Streaming', VideoCodec: 'h264', AudioCodec: 'aac',
+    MaxAudioChannels: '2', MinSegments: '1', BreakOnNonKeyFrames: false,
+  }],
+  CodecProfiles: [{ Type: 'Video', Codec: 'h264', Conditions: [cond('Width', LIMITS.width), cond('Height', LIMITS.height), cond('VideoBitDepth', 8)] }],
   SubtitleProfiles: [],
 };
 
+const absolute = (s, u) => (/^https?:\/\//i.test(u) ? u : s.server + (u.startsWith('/') ? '' : '/') + u);
+
+/** Asks the server how to play `item`: {ok, direct, url, why}. `url` is a file URL (direct) or an HLS playlist (transcode). */
 async function checkPlayable(s, item) {
   const msId = item.MediaSources[0].Id;
   const info = await api(s, `/Items/${item.Id}/PlaybackInfo?UserId=${s.userId}&MediaSourceId=${msId}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ DeviceProfile: DEVICE_PROFILE, EnableDirectPlay: true, EnableDirectStream: false, EnableTranscoding: true }),
+    body: JSON.stringify({
+      DeviceProfile: DEVICE_PROFILE, MaxStreamingBitrate: LIMITS.bitrate,
+      EnableDirectPlay: true, EnableDirectStream: false, EnableTranscoding: true,
+    }),
   });
-  if (info.ErrorCode) return { ok: false, why: info.ErrorCode };
+  if (info.ErrorCode) return { ok: false, why: info.ErrorCode, msId };
   const ms = info.MediaSources?.find((m) => m.Id === msId) || info.MediaSources?.[0];
-  if (!ms) return { ok: false, why: 'no media source' };
-  if (ms.SupportsDirectPlay) return { ok: true, msId };
-  const reasons = ms.TranscodingUrl && new URL(ms.TranscodingUrl, s.server).searchParams.get('TranscodeReasons');
-  return { ok: false, why: reasons ? reasons.split(',').join(', ') : 'needs transcoding', msId };
+  if (!ms) return { ok: false, why: 'no media source', msId };
+  if (ms.SupportsDirectPlay) return { ok: true, direct: true, msId, url: streamUrl(s, item, msId) };
+  let url = ms.TranscodingUrl && absolute(s, ms.TranscodingUrl);
+  const reasons = url && new URL(url).searchParams.get('TranscodeReasons');
+  const why = reasons ? reasons.split(',').join(', ') : 'needs transcoding';
+  if (ms.SupportsTranscoding && url) {
+    if (!/[?&](api_key|ApiKey)=/i.test(url)) url += `${url.includes('?') ? '&' : '?'}api_key=${s.token}`;
+    return { ok: true, direct: false, why, msId, url };
+  }
+  return { ok: false, why: why === 'needs transcoding' ? 'the server cannot transcode this' : why, msId };
 }
 
 function compat(item) {
@@ -127,7 +145,7 @@ export async function findNext(info) {
     info: epInfo(info, e),
     async prepare() {
       const c = await checkPlayable(s, e);
-      return { ok: c.ok, why: c.why, url: streamUrl(s, e, c.msId || e.MediaSources[0].Id) };
+      return { ok: c.ok, why: c.why, url: c.url || streamUrl(s, e, c.msId || e.MediaSources[0].Id) };
     },
   };
 }
@@ -230,6 +248,7 @@ export function openJellyfin(onPick, { root = false } = {}) {
       into.textContent = x instanceof TypeError ? "Couldn't reach the server." : x.message;
     };
     const img = (it, w) => imgUrl(s, it, w);
+    const tcBadge = (why) => el('span', { className: 'jf-tc', textContent: '↻', title: `The server will transcode this (${why})` });
     const badge = (why) => el('span', { className: 'jf-bad', textContent: '!', title: `May not play: ${why}` });
 
     // Picking something to watch: ask the server first, then hand the URL to the player.
@@ -238,18 +257,18 @@ export function openJellyfin(onPick, { root = false } = {}) {
       row.disabled = true;
       const prev = meta.textContent;
       meta.textContent = 'Checking…';
-      const play = (msId) => {
+      const play = (url) => {
         rememberNav(info);
         shut();
-        onPick(streamUrl(s, it, msId), title, info);
+        onPick(url, title, info);
       };
       try {
         const r = await checkPlayable(s, it);
-        if (r.ok) return play(r.msId);
+        if (r.ok) return play(r.url);
         if (!row.querySelector('.jf-bad')) row.append(badge(r.why));
         const again = el('button', { type: 'button', textContent: 'Play anyway' });
-        again.onclick = () => play(r.msId || it.MediaSources[0].Id);
-        notice.replaceChildren(`“${title}” can't be played directly here (server says: ${r.why}). It needs transcoding, which this player doesn't support. `, again);
+        again.onclick = () => play(streamUrl(s, it, r.msId || it.MediaSources[0].Id));
+        notice.replaceChildren(`“${title}” can't be played: ${r.why}. `, again);
       } catch (x) { onError(x, notice); }
       row.disabled = false;
       meta.textContent = prev;
@@ -284,7 +303,7 @@ export function openJellyfin(onPick, { root = false } = {}) {
         const c = isSeries ? { ok: true } : compat(it);
         const src = img(it, 300);
         const art = el('div', { className: 'jf-art' }, src ? el('img', { src, loading: 'lazy', alt: '' }) : el('span', { textContent: it.Name }));
-        if (!c.ok) art.append(badge(c.why));
+        if (!c.ok) art.append(tcBadge(c.why));
         const meta = el('span', { className: 'jf-m', textContent: isSeries ? (it.ProductionYear || 'Series') : [it.ProductionYear, it.RunTimeTicks && fmtDur(it.RunTimeTicks)].filter(Boolean).join(' · ') });
         const tile = el('button', { type: 'button', className: 'jf-tile' }, art, el('span', { className: 'jf-t', textContent: it.Name }), meta);
         tile.onclick = isSeries ? () => showSeries(it) : () => watch(it, it.Name, tile, meta, { itemId: it.Id });
@@ -341,7 +360,7 @@ export function openJellyfin(onPick, { root = false } = {}) {
         el('div', { className: 'jf-ep-head' }, el('span', { className: 'jf-t', textContent: `${e.IndexNumber != null ? e.IndexNumber + '. ' : ''}${e.Name}` }), meta),
         el('p', { className: 'jf-ov', textContent: e.Overview || '' }));
       const row = el('button', { type: 'button', className: 'jf-ep' + (isNow ? ' now' : '') }, thumb, text);
-      if (!c.ok) row.append(badge(c.why));
+      if (!c.ok) row.append(tcBadge(c.why));
       row.onclick = () => watch(e, title, row, meta, epInfo(series, e));
       return row;
     }

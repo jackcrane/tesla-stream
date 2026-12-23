@@ -31,7 +31,7 @@ canvas { width: 100%; height: 100%; display: block; touch-action: manipulation; 
 .seek { position: relative; height: 18px; cursor: pointer; touch-action: none; }
 .track { position: absolute; left: 0; right: 0; top: 7px; height: 4px; background: #fff3; border-radius: 2px; overflow: hidden; transition: transform .1s; }
 .seek:hover .track, .seek.drag .track { transform: scaleY(1.6); }
-.buf, .played { position: absolute; left: 0; top: 0; bottom: 0; width: 0; }
+.buf, .played { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; transform: scaleX(0); transform-origin: 0 50%; transition: transform .25s linear; }
 .buf { background: #fff5; }
 .played { background: var(--accent); }
 .thumb { position: absolute; top: 3px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--accent); transform: scale(0); transition: transform .1s; pointer-events: none; }
@@ -140,3 +140,6 @@ main:has(.player:not(.paused)) .load:hover, main:has(.player:not(.paused)) .load
 .skip.l { left: 6%; } .skip.r { right: 6%; }
 .skip.on { animation: skipfade .7s ease-out; }
 @keyframes skipfade { 0% { opacity: 1; transform: scale(.9); } 70% { opacity: 1; } 100% { opacity: 0; transform: scale(1.05); } }
+.jf-tc { display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: 50%; background: #3a3a44; color: #ddd; font: 700 12px/1 system-ui; }
+.jf-art .jf-tc { position: absolute; right: 6px; top: 6px; }
+.jf-item .jf-tc, .jf-ep .jf-tc { align-self: flex-start; margin-top: 2px; }

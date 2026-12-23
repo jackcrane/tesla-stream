@@ -49,12 +49,11 @@ async function load(url, { info = null, resumeAt = 0 } = {}) {
   msg.className = 'msg'; msg.textContent = '';
   try {
     if (!('VideoDecoder' in window)) throw new Error('This browser has no WebCodecs support.');
-    await player.load(url);
+    await player.load(url, resumeAt);
     if (id !== loadSeq) return;
     if (player.width && player.height) root.style.setProperty('--ar', player.width / player.height);
     if (resumeAt > 0) {
-      if (resumeAt >= player.duration - 1) { player.seek(player.duration); showUpNext(); } // it had finished
-      else player.seek(resumeAt);
+      if (resumeAt >= player.duration - 1) showUpNext(); // it had finished: player already parked at the end
     }
     canSave = true;
     savePlayback();
@@ -112,7 +111,7 @@ function nextCard(next) {
       const r = await next.prepare();
       if (r.ok) return go(r.url);
       blocked = r.url;
-      note.textContent = `Can't play directly (${r.why}). Click again to try anyway.`;
+      note.textContent = `The server can't play this (${r.why}). Click again to try anyway.`;
     } catch (e) { note.textContent = String(e.message || e); }
     busy = false;
   });
@@ -122,7 +121,7 @@ player.addEventListener('ended', () => { savePlayback(); showUpNext(); });
 player.addEventListener('play', hideCard);
 player.addEventListener('seeking', () => { hideCard(); savePlayback(); });
 player.addEventListener('pause', savePlayback);
-addEventListener('pagehide', savePlayback);
+addEventListener('pagehide', () => { savePlayback(); player.release(); }); // also stops a Jellyfin transcode
 document.addEventListener('visibilitychange', () => document.hidden && savePlayback());
 
 // ---- transport ----
@@ -188,24 +187,29 @@ function applySeek(f, force) {
 }
 seek.addEventListener('pointerdown', (e) => {
   dragging = true; seek.setPointerCapture(e.pointerId); seek.classList.add('drag');
-  dragFrac = fracAt(e); hover(e); applySeek(dragFrac, true);
+  dragFrac = fracAt(e); hover(e); if (!player.expensiveSeek) applySeek(dragFrac, true); paint();
 });
-seek.addEventListener('pointermove', (e) => { hover(e); if (dragging) { dragFrac = fracAt(e); applySeek(dragFrac); } });
+// On a transcoded stream every seek can restart the server's encoder, so only seek when the drag is released.
+seek.addEventListener('pointermove', (e) => { hover(e); if (dragging) { dragFrac = fracAt(e); if (!player.expensiveSeek) applySeek(dragFrac); paint(); } });
 seek.addEventListener('pointerup', (e) => { if (!dragging) return; dragging = false; seek.classList.remove('drag'); applySeek(fracAt(e), true); });
 
-// ---- progress paint ----
+// ---- progress paint: a few times a second, not every frame (cheap on weak hardware) ----
+let paintTimer, lastText = '';
 function paint() {
-  requestAnimationFrame(paint);
-  if (!player.duration) return;
+  clearTimeout(paintTimer);
+  paintTimer = setTimeout(paint, player.playing || dragging ? 250 : 750);
+  if (performance.now() - lastSave > 2000) { lastSave = performance.now(); savePlayback(); }
+  if (!player.duration || document.hidden) return;
   const d = player.duration;
   const t = dragging ? dragFrac * d : player.time;
-  $('played').style.width = (t / d) * 100 + '%';
+  $('played').style.transform = `scaleX(${t / d})`;
   $('thumb').style.left = (t / d) * 100 + '%';
-  $('buf').style.width = (player.bufferedEnd / d) * 100 + '%';
-  if (performance.now() - lastSave > 2000) { lastSave = performance.now(); savePlayback(); }
-  $('time').textContent = `${fmt(t)} / ${fmt(d)}`;
+  $('buf').style.transform = `scaleX(${player.bufferedEnd / d})`;
+  const text = `${fmt(t)} / ${fmt(d)}`;
+  if (text !== lastText) $('time').textContent = lastText = text;
 }
-requestAnimationFrame(paint);
+paint();
+for (const ev of ['ready', 'seeking', 'play', 'pause']) player.addEventListener(ev, paint);
 
 // ---- idle cursor / controls ----
 let idleTimer;

@@ -3,7 +3,7 @@
 
 const fourcc = (v, p) => String.fromCharCode(v.getUint8(p), v.getUint8(p + 1), v.getUint8(p + 2), v.getUint8(p + 3));
 
-function* boxes(v, start, end) {
+export function* boxes(v, start, end) {
   let pos = start;
   while (pos + 8 <= end) {
     let size = v.getUint32(pos);
@@ -17,7 +17,7 @@ function* boxes(v, start, end) {
     pos += size;
   }
 }
-const child = (v, b, type) => {
+export const child = (v, b, type) => {
   for (const c of boxes(v, b.body, b.end)) if (c.type === type) return c;
   return null;
 };
@@ -39,6 +39,13 @@ export async function readMoov(source) {
   throw new Error('No moov box found. Is this an MP4 file? (Fragmented MP4 is not supported.)');
 }
 
+/** The moov box (header included) inside a buffer such as an fMP4 init segment. */
+export function findMoov(bytes) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (const b of boxes(v, 0, bytes.byteLength)) if (b.type === 'moov') return bytes.subarray(b.start, b.end);
+  throw new Error('No moov box in the init segment.');
+}
+
 export function parseMoov(bytes) {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const moov = { body: 8, end: bytes.byteLength };
@@ -49,11 +56,18 @@ export function parseMoov(bytes) {
     movieTimescale = v.getUint32(mvhd.body + (ver ? 20 : 12));
     movieDuration = ver ? Number(v.getBigUint64(mvhd.body + 24)) : v.getUint32(mvhd.body + 16);
   }
+  // mvex/trex: per-track defaults used by fragmented MP4
+  const trex = new Map();
+  const mvex = child(v, moov, 'mvex');
+  if (mvex) for (const t of boxes(v, mvex.body, mvex.end)) {
+    if (t.type !== 'trex') continue;
+    trex.set(v.getUint32(t.body + 4), { duration: v.getUint32(t.body + 12), size: v.getUint32(t.body + 16), flags: v.getUint32(t.body + 20) });
+  }
   const tracks = [];
   for (const trak of boxes(v, moov.body, moov.end)) {
     if (trak.type !== 'trak') continue;
     const t = parseTrak(v, trak);
-    if (t) tracks.push(t);
+    if (t) { t.trex = trex.get(t.trackId) || { duration: 0, size: 0, flags: 0 }; tracks.push(t); }
   }
   const video = tracks.find((t) => t.kind === 'video') || null;
   const audio = tracks.find((t) => t.kind === 'audio') || null;
@@ -75,6 +89,8 @@ function parseTrak(v, trak) {
   const handler = fourcc(v, hdlr.body + 8);
   if (handler !== 'vide' && handler !== 'soun') return null;
   const kind = handler === 'vide' ? 'video' : 'audio';
+  const tkhd = child(v, trak, 'tkhd');
+  const trackId = tkhd ? v.getUint32(tkhd.body + (v.getUint8(tkhd.body) ? 20 : 12)) : 0;
   const timescale = v.getUint32(mdhd.body + (v.getUint8(mdhd.body) ? 20 : 12));
 
   const stsd = child(v, stbl, 'stsd');
@@ -123,7 +139,7 @@ function parseTrak(v, trak) {
   let lastEndUs = 0;
   for (let i = 0; i < count; i++) lastEndUs = Math.max(lastEndUs, ptsUs[i] + durUs[i]);
 
-  return { kind, timescale, count, offset: table.offset, size: table.size, sync: table.sync, dtsUs, ptsUs, durUs, order, editUs, lastEndUs, ...cfg };
+  return { kind, trackId, timescale, count, offset: table.offset, size: table.size, sync: table.sync, dtsUs, ptsUs, durUs, order, editUs, lastEndUs, ...cfg };
 }
 
 function parseVideoEntry(v, entry) {
